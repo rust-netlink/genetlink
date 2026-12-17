@@ -13,14 +13,13 @@ description = "communicate with generic netlink"
 [features]
 default = ["tokio_socket"]
 tokio_socket = ["netlink-proto/tokio_socket", "tokio"]
-smol_socket = ["netlink-proto/smol_socket"]
+async_io_socket = ["netlink-proto/async_io_socket"]
 
 [dependencies]
 futures-util = "0.3.11"
-futures-channel = "0.3.11"
-netlink-proto = { default-features = false, version = "1.0.0-rc2" }
-netlink-packet-generic = { version = "1.0.0-rc2" }
-netlink-packet-core = { version = "1.0.0-rc2" }
+netlink-proto = { default-features = false, version = "1.0.0-rc4" }
+netlink-packet-generic = { version = "1.0.0-rc3" }
+netlink-packet-core = { version = "1.0.0" }
 tokio = { version = "1.9.0", features = ["rt"], optional = true }
 log = "0.4"
 libc = "0.2"

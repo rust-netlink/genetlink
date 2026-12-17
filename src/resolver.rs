@@ -4,7 +4,7 @@ use crate::{error::GenetlinkError, GenetlinkHandle};
 use futures_util::StreamExt;
 use netlink_packet_core::{NetlinkMessage, NetlinkPayload, NLM_F_REQUEST};
 use netlink_packet_generic::{
-    GenlCtrlAttr, GenlCtrlCmd, GenlCtrlMcastGroup, GenlCtrlMessage,
+    GenlCtrlAttr, GenlCtrlCmd, GenlCtrlMcastGroupAttr, GenlCtrlMessage,
     GenlCtrlOpSet, GenlMessage,
 };
 use std::collections::HashMap;
@@ -89,7 +89,7 @@ impl Resolver {
                 let rx_packet = result?;
                 match rx_packet.payload {
                     NetlinkPayload::InnerMessage(genlmsg) => {
-                        self.update_family(family_name, genlmsg.payload.nlas)?;
+                        self.update_family(family_name, genlmsg.payload.attrs)?;
                     }
                     NetlinkPayload::Error(e) => return Err(e.into()),
                     _ => (),
@@ -125,10 +125,10 @@ impl Resolver {
                         let mut group_id = None;
                         for attr in group.attrs {
                             match attr {
-                                GenlCtrlMcastGroup::Name(name) => {
+                                GenlCtrlMcastGroupAttr::Name(name) => {
                                     group_name = Some(name);
                                 }
-                                GenlCtrlMcastGroup::Id(id) => {
+                                GenlCtrlMcastGroupAttr::Id(id) => {
                                     group_id = Some(id);
                                 }
                                 _ => {}
@@ -235,7 +235,7 @@ mod test {
 mod tests {
     use super::*;
     use netlink_packet_generic::{
-        GenlCtrlMcastGroupSet, GenlCtrlOp, GenlCtrlOpFlags,
+        GenlCtrlMcastGroupSet, GenlCtrlOpAttr, GenlCtrlOpFlags,
     };
 
     #[test]
@@ -253,16 +253,18 @@ mod tests {
                     GenlCtrlAttr::Ops(vec![GenlCtrlOpSet::new(
                         1,
                         vec![
-                            GenlCtrlOp::Id(1),
-                            GenlCtrlOp::Flags(GenlCtrlOpFlags::CmdCapDo),
+                            GenlCtrlOpAttr::Id(1),
+                            GenlCtrlOpAttr::Flags(GenlCtrlOpFlags::CmdCapDo),
                         ],
                     )]),
                     GenlCtrlAttr::McastGroups(vec![
                         GenlCtrlMcastGroupSet::new(
                             1,
                             vec![
-                                GenlCtrlMcastGroup::Id(100),
-                                GenlCtrlMcastGroup::Name("events".to_string()),
+                                GenlCtrlMcastGroupAttr::Id(100),
+                                GenlCtrlMcastGroupAttr::Name(
+                                    "events".to_string(),
+                                ),
                             ],
                         ),
                     ]),
