@@ -21,8 +21,8 @@
 //! I think this can help developers debug their deserializing implementation.
 use crate::GenetlinkError;
 use netlink_packet_core::{
-    DecodeError, Emitable, EncodeError, NetlinkDeserializable, NetlinkHeader,
-    NetlinkMessage, NetlinkMessagePayload, NetlinkPayload,
+    DecodeError, EmitWriter, Emitable, EncodeError, NetlinkDeserializable,
+    NetlinkHeader, NetlinkMessage, NetlinkMessagePayload, NetlinkPayload,
     ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
@@ -44,8 +44,8 @@ static GENL_HDRLEN: LazyLock<usize> = LazyLock::new(|| {
 /// Message type to hold serialized generic netlink payload
 ///
 /// **Note** This message type is not intend to be used by normal users, unless
-/// you need to use the `UnboundedReceiver<(NetlinkMessage<RawGenlMessage>,
-/// SocketAddr)>` return by [`new_connection()`](crate::new_connection)
+/// you need to use the `NetlinkUnsolicitedStream<RawGenlMessage>` returned by
+/// [`new_connection()`](crate::new_connection)
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RawGenlMessage {
@@ -71,16 +71,17 @@ impl RawGenlMessage {
 
     /// Serialize the generic netlink payload into raw bytes
     pub fn from_genlmsg<F>(
-        mut genlmsg: GenlMessage<F>,
+        genlmsg: GenlMessage<F>,
     ) -> Result<Self, GenetlinkError>
     where
         F: GenlFamily + Emitable + Debug,
     {
-        // Make sure the generic header carries the command and version
-        // advertised by the payload instead of whatever the caller left in
-        // `GenlMessage::header`.
-        genlmsg.finalize();
-        let header = genlmsg.header;
+        // Build the header the same way `GenlMessage` emits it: the command
+        // always comes from the payload, the version is kept from the header.
+        let header = GenlHeader {
+            cmd: genlmsg.payload.command(),
+            version: genlmsg.header.version,
+        };
         let family_id = genlmsg.family_id();
         let mut payload = Vec::new();
         genlmsg.payload.emit(&mut payload)?;
@@ -105,9 +106,9 @@ impl RawGenlMessage {
 }
 
 impl Emitable for RawGenlMessage {
-    fn emit_value(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
-        self.header.emit(out)?;
-        out.extend_from_slice(&self.payload);
+    fn emit_value(&self, out: &mut EmitWriter<'_>) -> Result<(), EncodeError> {
+        self.header.emit_nested(out)?;
+        out.append(&self.payload);
         Ok(())
     }
 }
@@ -139,12 +140,6 @@ impl NetlinkDeserializable for RawGenlMessage {
         payload: &[u8],
     ) -> Result<Self, DecodeError> {
         RawGenlMessage::parse_with_param(payload, header.message_type)
-    }
-}
-
-impl From<RawGenlMessage> for NetlinkPayload<RawGenlMessage> {
-    fn from(message: RawGenlMessage) -> Self {
-        NetlinkPayload::InnerMessage(message)
     }
 }
 
@@ -210,7 +205,6 @@ mod tests {
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct TestPayload {
         cmd: u8,
-        version: u8,
         value: u32,
     }
 
@@ -223,13 +217,16 @@ mod tests {
             self.cmd
         }
 
-        fn version(&self) -> u8 {
-            self.version
+        fn outbound_version() -> u8 {
+            2
         }
     }
 
     impl Emitable for TestPayload {
-        fn emit_value(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        fn emit_value(
+            &self,
+            out: &mut EmitWriter<'_>,
+        ) -> Result<(), EncodeError> {
             append_u32(out, self.value);
             Ok(())
         }
@@ -242,7 +239,6 @@ mod tests {
         ) -> Result<Self, DecodeError> {
             Ok(Self {
                 cmd: header.cmd,
-                version: header.version,
                 value: parse_u32(buf)?,
             })
         }
@@ -251,20 +247,27 @@ mod tests {
     fn test_message() -> GenlMessage<TestPayload> {
         GenlMessage::from_payload(TestPayload {
             cmd: 9,
-            version: 2,
             value: 0x1234,
         })
     }
 
     #[test]
-    fn from_genlmsg_finalizes_header() {
+    fn from_genlmsg_matches_genlmsg_emission() {
         let mut message = test_message();
-        message.header = GenlHeader { cmd: 0, version: 0 };
+        // The stale command must be replaced by the payload's, while the
+        // version is kept as-is.
+        message.header = GenlHeader { cmd: 0, version: 1 };
         message.set_resolved_family_id(42);
+        let mut expected = Vec::new();
+        message.emit(&mut expected).unwrap();
 
         let raw = RawGenlMessage::from_genlmsg(message).unwrap();
-        assert_eq!(raw.header, GenlHeader { cmd: 9, version: 2 });
+        assert_eq!(raw.header, GenlHeader { cmd: 9, version: 1 });
         assert_eq!(raw.family_id, 42);
+
+        let mut buf = Vec::new();
+        raw.emit(&mut buf).unwrap();
+        assert_eq!(buf, expected);
     }
 
     #[test]

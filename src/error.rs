@@ -45,6 +45,7 @@ impl std::error::Error for GenetlinkError {
             GenetlinkError::ProtocolError(err) => Some(err),
             GenetlinkError::DecodeError(err) => Some(err),
             GenetlinkError::EncodeError(err) => Some(err),
+            GenetlinkError::NetlinkError(err) => Some(err),
             _ => None,
         }
     }
@@ -74,8 +75,8 @@ impl From<std::io::Error> for GenetlinkError {
     }
 }
 
-// `netlink_packet_core::ErrorMessage` does not implement the `Error` trait,
-// so it is stored as-is to keep the errno and original request header.
+// `netlink_packet_core::ErrorMessage` is stored as-is to keep the errno,
+// original request and extended ACK attributes.
 impl From<netlink_packet_core::ErrorMessage> for GenetlinkError {
     fn from(err_msg: netlink_packet_core::ErrorMessage) -> Self {
         Self::NetlinkError(err_msg)
@@ -86,19 +87,18 @@ impl From<netlink_packet_core::ErrorMessage> for GenetlinkError {
 mod tests {
     use super::*;
     use netlink_packet_core::ErrorMessage;
-    use std::num::NonZeroI32;
 
     #[test]
     fn netlink_error_preserves_details() {
         let mut error = ErrorMessage::default();
-        error.code = NonZeroI32::new(-2);
-        error.header = vec![1, 2, 3];
+        error.code = -2;
+        error.original_request = vec![1, 2, 3];
 
         let error: GenetlinkError = error.into();
         match error {
             GenetlinkError::NetlinkError(error) => {
-                assert_eq!(error.raw_code(), -2);
-                assert_eq!(error.header, vec![1, 2, 3]);
+                assert_eq!(error.code, -2);
+                assert_eq!(error.original_request, vec![1, 2, 3]);
             }
             error => panic!("unexpected error: {:?}", error),
         }

@@ -38,7 +38,7 @@ async fn main() -> Result<(), Error> {
         match resp.payload {
             NetlinkPayload::InnerMessage(genlmsg) => {
                 if genlmsg.payload.cmd == GenlCtrlCmd::NewFamily {
-                    print_entry(genlmsg.payload.nlas);
+                    print_entry(genlmsg.payload.attrs);
                 }
             }
             NetlinkPayload::Error(err) => {

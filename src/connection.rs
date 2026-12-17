@@ -3,16 +3,12 @@
 use crate::{
     resolver::Resolver, GenetlinkError, GenetlinkHandle, RawGenlMessage,
 };
-use futures_channel::mpsc::UnboundedReceiver;
 use futures_util::future::{select, Either};
-use netlink_packet_core::NetlinkMessage;
 use netlink_proto::{
     self,
     sys::{AsyncSocket, SocketAddr},
-    Connection,
+    Connection, NetlinkUnsolicitedStream,
 };
-
-const NETLINK_GENERIC: isize = libc::NETLINK_GENERIC as isize;
 
 /// A generic netlink family and one of its multicast groups.
 ///
@@ -54,7 +50,7 @@ impl GenlProtocolFamily {
 /// The function would return a tuple containing three objects.
 /// - an async netlink connection
 /// - a connection handle to interact with the connection
-/// - a receiver of the unsolicited messages
+/// - a stream of the unsolicited messages
 ///
 /// The connection object is also a event loop which implements
 /// [`std::future::Future`]. In most cases, users spawn it on an async runtime
@@ -69,7 +65,7 @@ pub fn new_connection() -> Result<
     (
         Connection<RawGenlMessage>,
         GenetlinkHandle,
-        UnboundedReceiver<(NetlinkMessage<RawGenlMessage>, SocketAddr)>,
+        NetlinkUnsolicitedStream<RawGenlMessage>,
     ),
     GenetlinkError,
 > {
@@ -90,7 +86,7 @@ pub async fn new_connection_with_group_names(
     (
         Connection<RawGenlMessage>,
         GenetlinkHandle,
-        UnboundedReceiver<(NetlinkMessage<RawGenlMessage>, SocketAddr)>,
+        NetlinkUnsolicitedStream<RawGenlMessage>,
     ),
     GenetlinkError,
 > {
@@ -108,7 +104,7 @@ pub(crate) fn new_connection_with_groups(
     (
         Connection<RawGenlMessage>,
         GenetlinkHandle,
-        UnboundedReceiver<(NetlinkMessage<RawGenlMessage>, SocketAddr)>,
+        NetlinkUnsolicitedStream<RawGenlMessage>,
     ),
     GenetlinkError,
 > {
@@ -122,7 +118,7 @@ pub fn new_connection_with_socket<S>() -> Result<
     (
         Connection<RawGenlMessage, S>,
         GenetlinkHandle,
-        UnboundedReceiver<(NetlinkMessage<RawGenlMessage>, SocketAddr)>,
+        NetlinkUnsolicitedStream<RawGenlMessage>,
     ),
     GenetlinkError,
 >
@@ -130,7 +126,7 @@ where
     S: AsyncSocket,
 {
     let (conn, handle, messages) =
-        netlink_proto::new_connection_with_socket(NETLINK_GENERIC)?;
+        netlink_proto::new_connection_with_socket(libc::NETLINK_GENERIC)?;
     Ok((conn, GenetlinkHandle::new(handle), messages))
 }
 
@@ -143,7 +139,7 @@ pub async fn new_connection_with_socket_and_group_names<S>(
     (
         Connection<RawGenlMessage, S>,
         GenetlinkHandle,
-        UnboundedReceiver<(NetlinkMessage<RawGenlMessage>, SocketAddr)>,
+        NetlinkUnsolicitedStream<RawGenlMessage>,
     ),
     GenetlinkError,
 >
@@ -164,7 +160,7 @@ pub fn new_connection_with_socket_and_groups<S>(
     (
         Connection<RawGenlMessage, S>,
         GenetlinkHandle,
-        UnboundedReceiver<(NetlinkMessage<RawGenlMessage>, SocketAddr)>,
+        NetlinkUnsolicitedStream<RawGenlMessage>,
     ),
     GenetlinkError,
 >
@@ -245,11 +241,7 @@ mod group_tests {
             .await
             .unwrap();
 
-        let mut addr = SocketAddr::new(0, 0);
-        conn.socket_ref()
-            .socket_ref()
-            .get_address(&mut addr)
-            .unwrap();
+        let addr = conn.socket_ref().socket_ref().local_addr().unwrap();
         assert_ne!(addr.port_number(), 0);
 
         drop(conn);
