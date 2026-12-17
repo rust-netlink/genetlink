@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{
-    resolver::{multicast_group_id, Resolver},
+    resolver::{multicast_group_id, BlockingSocket, Resolver},
     GenetlinkError, GenetlinkHandle, RawGenlMessage,
 };
 use futures_util::future::{select, Either};
@@ -13,8 +13,8 @@ use netlink_proto::{
 
 /// A generic netlink family and one of its multicast groups.
 ///
-/// This is used by `new_connection_with_group_names()` to resolve multicast
-/// group IDs by name.
+/// This is used by `new_connection_with_group_names()` and
+/// [`resolve_multicast_group_ids()`] to resolve multicast group IDs by name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GenlProtocolFamily {
@@ -96,9 +96,10 @@ pub async fn new_connection_with_group_names(
     ),
     GenetlinkError,
 > {
-    let group_ids =
-        resolve_multicast_group_ids::<netlink_proto::sys::TokioSocket>(groups)
-            .await?;
+    let group_ids = resolve_multicast_group_ids_async::<
+        netlink_proto::sys::TokioSocket,
+    >(groups)
+    .await?;
     new_connection_with_groups(&group_ids)
 }
 
@@ -152,7 +153,7 @@ pub async fn new_connection_with_socket_and_group_names<S>(
 where
     S: AsyncSocket,
 {
-    let group_ids = resolve_multicast_group_ids::<S>(groups).await?;
+    let group_ids = resolve_multicast_group_ids_async::<S>(groups).await?;
     new_connection_with_socket_and_groups(&group_ids)
 }
 
@@ -189,7 +190,37 @@ where
     Ok((conn, handle, messages))
 }
 
-async fn resolve_multicast_group_ids<S>(
+/// Resolve multicast group IDs, identified by family and group name, without
+/// an async runtime.
+///
+/// The IDs are queried from the kernel's `nlctrl` family through a
+/// short-lived blocking socket. Each distinct family is queried once. The IDs
+/// are returned in the same order as `groups` and can be passed to
+/// [`new_connection_with_socket_and_groups()`].
+///
+/// Generic netlink family and multicast group names are shorter than
+/// [`GENL_NAMSIZ`](netlink_packet_generic::GENL_NAMSIZ) bytes.
+///
+/// This function blocks the calling thread while it waits for the kernel.
+/// Async code can use [`new_connection_with_socket_and_group_names()`]
+/// instead.
+///
+/// # Errors
+///
+/// Returns [`GenetlinkError::MulticastGroupNotFound`] if a family is not
+/// registered or has no multicast group with the given name.
+pub fn resolve_multicast_group_ids(
+    groups: &[GenlProtocolFamily],
+) -> Result<Vec<u32>, GenetlinkError> {
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut socket = BlockingSocket::new()?;
+    Resolver::new().multicast_group_ids_blocking(&mut socket, groups)
+}
+
+async fn resolve_multicast_group_ids_async<S>(
     groups: &[GenlProtocolFamily],
 ) -> Result<Vec<u32>, GenetlinkError>
 where
@@ -256,6 +287,49 @@ mod group_tests {
             else {
                 panic!("{}/{} must not resolve", family_name, group_name);
             };
+            assert!(
+                matches!(
+                    &err,
+                    GenetlinkError::MulticastGroupNotFound { family, group }
+                        if family == family_name && group == group_name
+                ),
+                "{:?}",
+                err
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod blocking_group_tests {
+    use super::*;
+    use netlink_packet_generic::GenlCtrlMessage;
+
+    #[test]
+    fn resolves_nlctrl_notify_group() {
+        let ids = resolve_multicast_group_ids(&[GenlProtocolFamily::new(
+            "nlctrl", "notify",
+        )])
+        .unwrap();
+        // The kernel always assigns `GENL_ID_CTRL` to the `notify` group.
+        assert_eq!(ids, [u32::from(GenlCtrlMessage::FAMILY_ID)]);
+    }
+
+    #[test]
+    fn empty_input_returns_no_ids() {
+        assert!(resolve_multicast_group_ids(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn missing_groups_are_not_found() {
+        for (family_name, group_name) in
+            [("no-such-family", "notify"), ("nlctrl", "no-such-group")]
+        {
+            let err = resolve_multicast_group_ids(&[GenlProtocolFamily::new(
+                family_name,
+                group_name,
+            )])
+            .unwrap_err();
             assert!(
                 matches!(
                     &err,

@@ -10,7 +10,8 @@ mod resolver;
 pub use self::connection::{new_connection, new_connection_with_group_names};
 pub use self::connection::{
     new_connection_with_socket, new_connection_with_socket_and_group_names,
-    new_connection_with_socket_and_groups, GenlProtocolFamily,
+    new_connection_with_socket_and_groups, resolve_multicast_group_ids,
+    GenlProtocolFamily,
 };
 pub use self::error::GenetlinkError;
 pub use self::handle::GenetlinkHandle;
