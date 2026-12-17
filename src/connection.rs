@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{
-    resolver::Resolver, GenetlinkError, GenetlinkHandle, RawGenlMessage,
+    resolver::{multicast_group_id, Resolver},
+    GenetlinkError, GenetlinkHandle, RawGenlMessage,
 };
 use futures_util::future::{select, Either};
 use netlink_proto::{
@@ -78,6 +79,11 @@ pub fn new_connection() -> Result<
 /// The multicast group IDs are resolved through the kernel's `nlctrl` family
 /// before the connection is created. The groups must be joined before the
 /// connection future is spawned.
+///
+/// # Errors
+///
+/// Returns [`GenetlinkError::MulticastGroupNotFound`] if a family is not
+/// registered or has no multicast group with the given name.
 #[cfg(feature = "tokio_socket")]
 #[allow(clippy::type_complexity)]
 pub async fn new_connection_with_group_names(
@@ -200,19 +206,8 @@ where
         let mut group_ids = Vec::with_capacity(groups.len());
         for group in groups {
             let family =
-                resolver.query_family(&handle, group.family_name()).await?;
-            let group_id = family
-                .multicast_groups
-                .get(group.group_name())
-                .copied()
-                .ok_or_else(|| {
-                    GenetlinkError::AttributeNotFound(format!(
-                        "multicast group '{}' in family '{}'",
-                        group.group_name(),
-                        group.family_name()
-                    ))
-                })?;
-            group_ids.push(group_id);
+                resolver.query_family(&handle, group.family_name()).await;
+            group_ids.push(multicast_group_id(family, group)?);
         }
         Ok::<Vec<u32>, GenetlinkError>(group_ids)
     };
@@ -245,5 +240,31 @@ mod group_tests {
         assert_ne!(addr.port_number(), 0);
 
         drop(conn);
+    }
+
+    #[tokio::test]
+    async fn missing_groups_are_not_found() {
+        for (family_name, group_name) in
+            [("no-such-family", "notify"), ("nlctrl", "no-such-group")]
+        {
+            let Err(err) =
+                new_connection_with_group_names(&[GenlProtocolFamily::new(
+                    family_name,
+                    group_name,
+                )])
+                .await
+            else {
+                panic!("{}/{} must not resolve", family_name, group_name);
+            };
+            assert!(
+                matches!(
+                    &err,
+                    GenetlinkError::MulticastGroupNotFound { family, group }
+                        if family == family_name && group == group_name
+                ),
+                "{:?}",
+                err
+            );
+        }
     }
 }
