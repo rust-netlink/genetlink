@@ -11,6 +11,12 @@ pub enum GenetlinkError {
     EncodeError(netlink_packet_core::EncodeError),
     NetlinkError(netlink_packet_core::ErrorMessage),
     AttributeNotFound(String),
+    /// The generic netlink family `family` is not registered or has no
+    /// multicast group named `group`.
+    MulticastGroupNotFound {
+        family: String,
+        group: String,
+    },
     NoMessageReceived,
 }
 
@@ -31,6 +37,14 @@ impl fmt::Display for GenetlinkError {
             }
             GenetlinkError::AttributeNotFound(attr) => {
                 write!(f, "Cannot find specified netlink attribute: {}", attr)
+            }
+            GenetlinkError::MulticastGroupNotFound { family, group } => {
+                write!(
+                    f,
+                    "Cannot find multicast group '{}' of generic netlink \
+                     family '{}'",
+                    group, family
+                )
             }
             GenetlinkError::NoMessageReceived => {
                 write!(f, "Desired netlink message type not received")

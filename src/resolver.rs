@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use crate::{error::GenetlinkError, GenetlinkHandle};
+use crate::{error::GenetlinkError, GenetlinkHandle, GenlProtocolFamily};
 use futures_util::StreamExt;
 use netlink_packet_core::{NetlinkMessage, NetlinkPayload, NLM_F_REQUEST};
 use netlink_packet_generic::{
@@ -171,6 +171,32 @@ impl Resolver {
 
     pub fn clear_cache(&mut self) {
         self.cache.clear();
+    }
+}
+
+/// Look up the ID of `group` in the result of querying its family.
+///
+/// The kernel replies `ENOENT` for a family that is not registered. Such a
+/// family has no multicast groups, so a missing family and a missing group are
+/// both reported as [`GenetlinkError::MulticastGroupNotFound`].
+pub(crate) fn multicast_group_id(
+    family: Result<Family, GenetlinkError>,
+    group: &GenlProtocolFamily,
+) -> Result<u32, GenetlinkError> {
+    let not_found = || GenetlinkError::MulticastGroupNotFound {
+        family: group.family_name().to_owned(),
+        group: group.group_name().to_owned(),
+    };
+    match family {
+        Ok(family) => family
+            .multicast_groups
+            .get(group.group_name())
+            .copied()
+            .ok_or_else(not_found),
+        Err(GenetlinkError::NetlinkError(err)) if err.code == -libc::ENOENT => {
+            Err(not_found())
+        }
+        Err(err) => Err(err),
     }
 }
 
