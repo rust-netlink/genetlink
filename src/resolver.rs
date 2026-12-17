@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: MIT
 
-use crate::{error::GenetlinkError, GenetlinkHandle, GenlProtocolFamily};
+use crate::{
+    error::GenetlinkError,
+    message::{map_from_rawgenlmsg, map_to_rawgenlmsg},
+    GenetlinkHandle, GenlProtocolFamily, RawGenlMessage,
+};
 use futures_util::StreamExt;
-use netlink_packet_core::{NetlinkMessage, NetlinkPayload, NLM_F_REQUEST};
+use netlink_packet_core::{
+    NetlinkMessage, NetlinkPayload, NLM_F_MULTIPART, NLM_F_REQUEST,
+};
 use netlink_packet_generic::{
     GenlCtrlAttr, GenlCtrlCmd, GenlCtrlMcastGroupAttr, GenlCtrlMessage,
     GenlCtrlOpSet, GenlMessage,
+};
+use netlink_proto::{
+    sys::{Socket, SocketAddr},
+    NetlinkCodec, NetlinkMessageCodec,
 };
 use std::collections::HashMap;
 
@@ -42,6 +52,75 @@ pub(crate) struct Family {
     pub multicast_groups: HashMap<String, u32>,
 }
 
+/// An `nlctrl` request or reply.
+type CtrlMessage = NetlinkMessage<GenlMessage<GenlCtrlMessage>>;
+
+/// Build a `CTRL_CMD_GETFAMILY` request for `family_name`.
+///
+/// `GenlMessage::from_payload()` fills in the static `nlctrl` family ID
+/// (`GenlCtrlMessage::FAMILY_ID`), so the request needs no resolution.
+fn get_family_request(family_name: &str) -> CtrlMessage {
+    let genlmsg = GenlMessage::from_payload(GenlCtrlMessage::new(
+        GenlCtrlCmd::GetFamily,
+        vec![GenlCtrlAttr::FamilyName(family_name.to_owned())],
+    ));
+    let mut nlmsg = NetlinkMessage::from(genlmsg);
+    nlmsg.header.flags = NLM_F_REQUEST;
+    nlmsg
+}
+
+/// A blocking `NETLINK_GENERIC` socket for querying `nlctrl` without an async
+/// runtime.
+#[derive(Debug)]
+pub(crate) struct BlockingSocket {
+    socket: Socket,
+    sequence_number: u32,
+}
+
+impl BlockingSocket {
+    pub(crate) fn new() -> Result<Self, GenetlinkError> {
+        let socket = Socket::new(libc::NETLINK_GENERIC)?;
+        // Connecting binds the socket and makes the kernel refuse unicast
+        // messages from any peer other than the kernel itself.
+        socket.connect(&SocketAddr::new(0, 0))?;
+        Ok(Self {
+            socket,
+            sequence_number: 0,
+        })
+    }
+
+    /// Send `message` and return the sequence number assigned to it.
+    fn send(&mut self, message: CtrlMessage) -> Result<u32, GenetlinkError> {
+        self.sequence_number = self.sequence_number.wrapping_add(1);
+        let mut message = map_to_rawgenlmsg(message)?;
+        message.header.sequence_number = self.sequence_number;
+        let mut buf = Vec::new();
+        NetlinkCodec::encode(&message, &mut buf)?;
+        self.socket.send(&buf, 0)?;
+        Ok(self.sequence_number)
+    }
+
+    /// Receive one datagram and return its messages answering the request
+    /// with `sequence_number`.
+    fn recv(
+        &self,
+        sequence_number: u32,
+    ) -> Result<Vec<CtrlMessage>, GenetlinkError> {
+        let (datagram, _) = self.socket.recv_from_full()?;
+        let mut messages = Vec::new();
+        let mut offset = 0;
+        while let Some((message, consumed)) =
+            NetlinkCodec::decode::<RawGenlMessage>(&datagram[offset..])?
+        {
+            offset += consumed;
+            if message.header.sequence_number == sequence_number {
+                messages.push(map_from_rawgenlmsg(message)?);
+            }
+        }
+        Ok(messages)
+    }
+}
+
 impl Resolver {
     /// Create a new empty resolver
     pub fn new() -> Self {
@@ -72,32 +151,79 @@ impl Resolver {
             return Ok(family.clone());
         }
 
-        {
-            let genlmsg: GenlMessage<GenlCtrlMessage> =
-                GenlMessage::from_payload(GenlCtrlMessage::new(
-                    GenlCtrlCmd::GetFamily,
-                    vec![GenlCtrlAttr::FamilyName(family_name.to_owned())],
-                ));
-            // We don't have to set family id here, since nlctrl has static
-            // family id (0x10)
-            let mut nlmsg = NetlinkMessage::from(genlmsg);
-            nlmsg.header.flags = NLM_F_REQUEST;
+        let mut res = handle.send_request(get_family_request(family_name))?;
+        while let Some(result) = res.next().await {
+            self.handle_family_response(family_name, result?.payload)?;
+        }
 
-            let mut res = handle.send_request(nlmsg)?;
+        self.cached_family(family_name)
+            .ok_or(GenetlinkError::NoMessageReceived)
+    }
 
-            while let Some(result) = res.next().await {
-                let rx_packet = result?;
-                match rx_packet.payload {
-                    NetlinkPayload::InnerMessage(genlmsg) => {
-                        self.update_family(family_name, genlmsg.payload.attrs)?;
+    /// Blocking variant of [`Resolver::query_family()`] that queries the
+    /// kernel through `socket` instead of an async connection.
+    pub fn query_family_blocking(
+        &mut self,
+        socket: &mut BlockingSocket,
+        family_name: &str,
+    ) -> Result<Family, GenetlinkError> {
+        if let Some(family) = self.cache.get(family_name) {
+            return Ok(family.clone());
+        }
+
+        let sequence_number = socket.send(get_family_request(family_name))?;
+        loop {
+            for message in socket.recv(sequence_number)? {
+                // Without `NLM_F_ACK`, the request is complete after an error,
+                // `NLMSG_DONE`, or a reply without `NLM_F_MULTIPART`, as in
+                // netlink-proto.
+                let done = match message.payload {
+                    NetlinkPayload::InnerMessage(_) => {
+                        message.header.flags & NLM_F_MULTIPART == 0
                     }
-                    NetlinkPayload::Error(e) => return Err(e.into()),
-                    _ => (),
+                    _ => true,
+                };
+                self.handle_family_response(family_name, message.payload)?;
+                if done {
+                    return self
+                        .cached_family(family_name)
+                        .ok_or(GenetlinkError::NoMessageReceived);
                 }
             }
+        }
+    }
 
-            self.cached_family(family_name)
-                .ok_or(GenetlinkError::NoMessageReceived)
+    /// Resolve the IDs of `groups`, in order, through `socket`.
+    ///
+    /// Each family is queried at most once; later groups of the same family
+    /// are served from the cache.
+    pub fn multicast_group_ids_blocking(
+        &mut self,
+        socket: &mut BlockingSocket,
+        groups: &[GenlProtocolFamily],
+    ) -> Result<Vec<u32>, GenetlinkError> {
+        groups
+            .iter()
+            .map(|group| {
+                let family =
+                    self.query_family_blocking(socket, group.family_name());
+                multicast_group_id(family, group)
+            })
+            .collect()
+    }
+
+    /// Apply one response to a `CTRL_CMD_GETFAMILY` request to the cache.
+    fn handle_family_response(
+        &mut self,
+        family_name: &str,
+        payload: NetlinkPayload<GenlMessage<GenlCtrlMessage>>,
+    ) -> Result<(), GenetlinkError> {
+        match payload {
+            NetlinkPayload::InnerMessage(genlmsg) => {
+                self.update_family(family_name, genlmsg.payload.attrs)
+            }
+            NetlinkPayload::Error(e) => Err(e.into()),
+            _ => Ok(()),
         }
     }
 
@@ -320,6 +446,55 @@ mod tests {
         assert!(resolver.invalidate_family("test"));
         assert!(resolver.cached_family("test").is_none());
         assert!(!resolver.invalidate_family("test"));
+    }
+
+    #[test]
+    fn blocking_resolution_keeps_order_and_queries_each_family_once() {
+        let mut resolver = Resolver::new();
+        // A cached fake family keeps the test independent of optional kernel
+        // families while still mixing in a real kernel query for `nlctrl`.
+        resolver
+            .update_family(
+                "test",
+                vec![
+                    GenlCtrlAttr::FamilyId(42),
+                    GenlCtrlAttr::McastGroups(vec![
+                        GenlCtrlMcastGroupSet::new(
+                            1,
+                            vec![
+                                GenlCtrlMcastGroupAttr::Name("a".to_string()),
+                                GenlCtrlMcastGroupAttr::Id(100),
+                            ],
+                        ),
+                        GenlCtrlMcastGroupSet::new(
+                            2,
+                            vec![
+                                GenlCtrlMcastGroupAttr::Name("b".to_string()),
+                                GenlCtrlMcastGroupAttr::Id(200),
+                            ],
+                        ),
+                    ]),
+                ],
+            )
+            .unwrap();
+        let mut socket = BlockingSocket::new().unwrap();
+
+        let ids = resolver
+            .multicast_group_ids_blocking(
+                &mut socket,
+                &[
+                    GenlProtocolFamily::new("test", "b"),
+                    GenlProtocolFamily::new("nlctrl", "notify"),
+                    GenlProtocolFamily::new("test", "a"),
+                    GenlProtocolFamily::new("nlctrl", "notify"),
+                ],
+            )
+            .unwrap();
+
+        let notify = u32::from(GenlCtrlMessage::FAMILY_ID);
+        assert_eq!(ids, [200, notify, 100, notify]);
+        // Only `nlctrl` needed a kernel query, and it was sent once.
+        assert_eq!(socket.sequence_number, 1);
     }
 
     #[test]
