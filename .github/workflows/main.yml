@@ -28,3 +28,6 @@ jobs:
 
       - name: Test with async_io_socket feature
         run: cargo test --features async_io_socket
+
+      - name: Test without default features
+        run: cargo test --no-default-features
