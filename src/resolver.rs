@@ -3,7 +3,7 @@
 use crate::{
     error::GenetlinkError,
     message::{map_from_rawgenlmsg, map_to_rawgenlmsg},
-    GenetlinkHandle, GenlProtocolFamily, RawGenlMessage,
+    GenetlinkHandle, GenlMulticastGroup, RawGenlMessage,
 };
 use futures_util::StreamExt;
 use netlink_packet_core::{
@@ -200,7 +200,7 @@ impl Resolver {
     pub fn multicast_group_ids_blocking(
         &mut self,
         socket: &mut BlockingSocket,
-        groups: &[GenlProtocolFamily],
+        groups: &[GenlMulticastGroup],
     ) -> Result<Vec<u32>, GenetlinkError> {
         groups
             .iter()
@@ -307,7 +307,7 @@ impl Resolver {
 /// both reported as [`GenetlinkError::MulticastGroupNotFound`].
 pub(crate) fn multicast_group_id(
     family: Result<Family, GenetlinkError>,
-    group: &GenlProtocolFamily,
+    group: &GenlMulticastGroup,
 ) -> Result<u32, GenetlinkError> {
     let not_found = || GenetlinkError::MulticastGroupNotFound {
         family: group.family_name().to_owned(),
@@ -483,10 +483,10 @@ mod tests {
             .multicast_group_ids_blocking(
                 &mut socket,
                 &[
-                    GenlProtocolFamily::new("test", "b"),
-                    GenlProtocolFamily::new("nlctrl", "notify"),
-                    GenlProtocolFamily::new("test", "a"),
-                    GenlProtocolFamily::new("nlctrl", "notify"),
+                    GenlMulticastGroup::new("test", "b"),
+                    GenlMulticastGroup::new("nlctrl", "notify"),
+                    GenlMulticastGroup::new("test", "a"),
+                    GenlMulticastGroup::new("nlctrl", "notify"),
                 ],
             )
             .unwrap();

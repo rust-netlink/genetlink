@@ -13,16 +13,17 @@ use netlink_proto::{
 
 /// A generic netlink family and one of its multicast groups.
 ///
-/// This is used by `new_connection_with_group_names()` and
+/// This is used by [`new_connection_with_multicast_groups()`],
+/// [`new_connection_with_socket_and_multicast_groups()`] and
 /// [`resolve_multicast_group_ids()`] to resolve multicast group IDs by name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct GenlProtocolFamily {
+pub struct GenlMulticastGroup {
     family_name: String,
     group_name: String,
 }
 
-impl GenlProtocolFamily {
+impl GenlMulticastGroup {
     /// Create a family/group pair from the generic netlink family name and
     /// multicast group name.
     pub fn new(
@@ -76,9 +77,11 @@ pub fn new_connection() -> Result<
 /// Construct a generic netlink connection joined to the given multicast
 /// groups, identified by family and group name.
 ///
-/// The multicast group IDs are resolved through the kernel's `nlctrl` family
-/// before the connection is created. The groups must be joined before the
-/// connection future is spawned.
+/// The multicast group IDs are resolved asynchronously through the kernel's
+/// `nlctrl` family before the connection is created. The groups must be
+/// joined before the connection future is spawned. For blocking resolution
+/// without an async runtime, use [`resolve_multicast_group_ids()`] and
+/// [`new_connection_with_socket_and_group_ids()`].
 ///
 /// # Errors
 ///
@@ -86,8 +89,8 @@ pub fn new_connection() -> Result<
 /// registered or has no multicast group with the given name.
 #[cfg(feature = "tokio_socket")]
 #[allow(clippy::type_complexity)]
-pub async fn new_connection_with_group_names(
-    groups: &[GenlProtocolFamily],
+pub async fn new_connection_with_multicast_groups(
+    groups: &[GenlMulticastGroup],
 ) -> Result<
     (
         Connection<RawGenlMessage>,
@@ -96,26 +99,10 @@ pub async fn new_connection_with_group_names(
     ),
     GenetlinkError,
 > {
-    let group_ids = resolve_multicast_group_ids_async::<
+    new_connection_with_socket_and_multicast_groups::<
         netlink_proto::sys::TokioSocket,
     >(groups)
-    .await?;
-    new_connection_with_groups(&group_ids)
-}
-
-#[cfg(feature = "tokio_socket")]
-#[allow(clippy::type_complexity)]
-pub(crate) fn new_connection_with_groups(
-    groups: &[u32],
-) -> Result<
-    (
-        Connection<RawGenlMessage>,
-        GenetlinkHandle,
-        NetlinkUnsolicitedStream<RawGenlMessage>,
-    ),
-    GenetlinkError,
-> {
-    new_connection_with_socket_and_groups(groups)
+    .await
 }
 
 /// Variant of [`new_connection`] that allows specifying a socket type to use
@@ -137,11 +124,11 @@ where
     Ok((conn, GenetlinkHandle::new(handle), messages))
 }
 
-/// Variant of [`new_connection_with_group_names()`] that allows specifying a
-/// socket type to use for async handling.
+/// Variant of [`new_connection_with_multicast_groups()`] that allows
+/// specifying a socket type to use for async handling.
 #[allow(clippy::type_complexity)]
-pub async fn new_connection_with_socket_and_group_names<S>(
-    groups: &[GenlProtocolFamily],
+pub async fn new_connection_with_socket_and_multicast_groups<S>(
+    groups: &[GenlMulticastGroup],
 ) -> Result<
     (
         Connection<RawGenlMessage, S>,
@@ -154,15 +141,15 @@ where
     S: AsyncSocket,
 {
     let group_ids = resolve_multicast_group_ids_async::<S>(groups).await?;
-    new_connection_with_socket_and_groups(&group_ids)
+    new_connection_with_socket_and_group_ids(&group_ids)
 }
 
-/// Low-level variant of [`new_connection_with_group_names()`] that takes
+/// Low-level variant of [`new_connection_with_multicast_groups()`] that takes
 /// already resolved multicast group IDs and allows specifying a socket type
 /// to use for async handling.
 #[allow(clippy::type_complexity)]
-pub fn new_connection_with_socket_and_groups<S>(
-    groups: &[u32],
+pub fn new_connection_with_socket_and_group_ids<S>(
+    group_ids: &[u32],
 ) -> Result<
     (
         Connection<RawGenlMessage, S>,
@@ -175,7 +162,7 @@ where
     S: AsyncSocket,
 {
     let (conn, handle, messages) = new_connection_with_socket::<S>()?;
-    if !groups.is_empty() {
+    if !group_ids.is_empty() {
         // Bind the socket so it gets a nonzero portid. The kernel skips
         // sockets whose portid matches the multicast sender's exclusion
         // portid, and portid-zero multicast would otherwise skip an unbound
@@ -184,8 +171,8 @@ where
             .socket_ref()
             .bind(&SocketAddr::new(0, 0))?;
     }
-    for &group in groups {
-        conn.socket_ref().socket_ref().add_membership(group)?;
+    for &group_id in group_ids {
+        conn.socket_ref().socket_ref().add_membership(group_id)?;
     }
     Ok((conn, handle, messages))
 }
@@ -196,13 +183,13 @@ where
 /// The IDs are queried from the kernel's `nlctrl` family through a
 /// short-lived blocking socket. Each distinct family is queried once. The IDs
 /// are returned in the same order as `groups` and can be passed to
-/// [`new_connection_with_socket_and_groups()`].
+/// [`new_connection_with_socket_and_group_ids()`].
 ///
 /// Generic netlink family and multicast group names are shorter than
 /// [`GENL_NAMSIZ`](netlink_packet_generic::GENL_NAMSIZ) bytes.
 ///
 /// This function blocks the calling thread while it waits for the kernel.
-/// Async code can use [`new_connection_with_socket_and_group_names()`]
+/// Async code can use [`new_connection_with_socket_and_multicast_groups()`]
 /// instead.
 ///
 /// # Errors
@@ -210,7 +197,7 @@ where
 /// Returns [`GenetlinkError::MulticastGroupNotFound`] if a family is not
 /// registered or has no multicast group with the given name.
 pub fn resolve_multicast_group_ids(
-    groups: &[GenlProtocolFamily],
+    groups: &[GenlMulticastGroup],
 ) -> Result<Vec<u32>, GenetlinkError> {
     if groups.is_empty() {
         return Ok(Vec::new());
@@ -221,7 +208,7 @@ pub fn resolve_multicast_group_ids(
 }
 
 async fn resolve_multicast_group_ids_async<S>(
-    groups: &[GenlProtocolFamily],
+    groups: &[GenlMulticastGroup],
 ) -> Result<Vec<u32>, GenetlinkError>
 where
     S: AsyncSocket,
@@ -260,12 +247,11 @@ mod group_tests {
 
     #[tokio::test]
     async fn joins_nlctrl_notify_group() {
-        let (conn, _handle, _messages) =
-            new_connection_with_group_names(&[GenlProtocolFamily::new(
-                "nlctrl", "notify",
-            )])
-            .await
-            .unwrap();
+        let (conn, _handle, _messages) = new_connection_with_multicast_groups(
+            &[GenlMulticastGroup::new("nlctrl", "notify")],
+        )
+        .await
+        .unwrap();
 
         let addr = conn.socket_ref().socket_ref().local_addr().unwrap();
         assert_ne!(addr.port_number(), 0);
@@ -278,12 +264,10 @@ mod group_tests {
         for (family_name, group_name) in
             [("no-such-family", "notify"), ("nlctrl", "no-such-group")]
         {
-            let Err(err) =
-                new_connection_with_group_names(&[GenlProtocolFamily::new(
-                    family_name,
-                    group_name,
-                )])
-                .await
+            let Err(err) = new_connection_with_multicast_groups(&[
+                GenlMulticastGroup::new(family_name, group_name),
+            ])
+            .await
             else {
                 panic!("{}/{} must not resolve", family_name, group_name);
             };
@@ -307,7 +291,7 @@ mod blocking_group_tests {
 
     #[test]
     fn resolves_nlctrl_notify_group() {
-        let ids = resolve_multicast_group_ids(&[GenlProtocolFamily::new(
+        let ids = resolve_multicast_group_ids(&[GenlMulticastGroup::new(
             "nlctrl", "notify",
         )])
         .unwrap();
@@ -325,7 +309,7 @@ mod blocking_group_tests {
         for (family_name, group_name) in
             [("no-such-family", "notify"), ("nlctrl", "no-such-group")]
         {
-            let err = resolve_multicast_group_ids(&[GenlProtocolFamily::new(
+            let err = resolve_multicast_group_ids(&[GenlMulticastGroup::new(
                 family_name,
                 group_name,
             )])
