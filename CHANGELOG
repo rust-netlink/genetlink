@@ -1,4 +1,20 @@
 # Changelog
+## [1.0.0-rc3] - 2026-12-18
+### Breaking changes
+ - API break: Reject unresolved family ID in
+   `RawGenlMessage::from_genlmsg()`. (8402d55)
+ - API break: Report missing multicast groups as
+   `MulticastGroupNotFound`. (d9243a4)
+ - API break: Use netlink-proto 1.0.0-rc4 and netlink-packet-generic
+   1.0.0-rc3. (aecc2cd)
+
+### New features
+ - Add blocking `resolve_multicast_group_ids()`. (b9bc6fe)
+
+### Bug fixes
+ - Test without default features in CI. (a7ca4eb)
+ - Use `GenlHeader::LEN` for the generic netlink header length. (60a2b98)
+
 ## [1.0.0-rc2] - 2026-11-15
 ### Breaking changes
  - N/A
