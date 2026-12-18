@@ -144,7 +144,9 @@ impl GenetlinkHandle {
     /// Send the request without resolving family id
     ///
     /// This function is identical to [`request()`](Self::request) but it
-    /// doesn't resolve the family id for you.
+    /// doesn't resolve the family id for you. If the family id of the message
+    /// is not resolved, [`GenetlinkError::EncodeError`] is returned and
+    /// nothing is sent.
     pub fn send_request<F>(
         &self,
         mut message: NetlinkMessage<GenlMessage<F>>,
@@ -186,6 +188,9 @@ impl GenetlinkHandle {
     }
 
     /// Send the notify without resolving family id
+    ///
+    /// If the family id of the message is not resolved,
+    /// [`GenetlinkError::EncodeError`] is returned and nothing is sent.
     pub fn send_notify<F>(
         &self,
         message: NetlinkMessage<GenlMessage<F>>,

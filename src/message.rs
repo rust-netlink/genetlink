@@ -21,9 +21,9 @@
 //! I think this can help developers debug their deserializing implementation.
 use crate::GenetlinkError;
 use netlink_packet_core::{
-    DecodeError, EmitWriter, Emitable, EncodeError, NetlinkDeserializable,
-    NetlinkHeader, NetlinkMessage, NetlinkMessagePayload, NetlinkPayload,
-    ParseableParametrized,
+    DecodeError, EmitWriter, Emitable, EncodeError, EncodeErrorKind,
+    NetlinkDeserializable, NetlinkHeader, NetlinkMessage,
+    NetlinkMessagePayload, NetlinkPayload, ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
 use std::fmt::Debug;
@@ -57,12 +57,32 @@ impl RawGenlMessage {
     }
 
     /// Serialize the generic netlink payload into raw bytes
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GenetlinkError::EncodeError`] if
+    /// [`GenlMessage::needs_family_id_resolution()`] is `true`, like emitting
+    /// `genlmsg` itself, or if the payload fails to emit.
     pub fn from_genlmsg<F>(
         genlmsg: GenlMessage<F>,
     ) -> Result<Self, GenetlinkError>
     where
         F: GenlFamily + Emitable + Debug,
     {
+        // Only the payload is emitted below, so reject an unresolved family
+        // ID here like `GenlMessage` emission does. Otherwise the message
+        // would be sent with netlink message type 0, which the kernel ignores.
+        if genlmsg.needs_family_id_resolution() {
+            return Err(EncodeError::new(
+                EncodeErrorKind::InvalidValue,
+                format!(
+                    "generic netlink family ID of {} is not resolved",
+                    F::family_name()
+                ),
+            )
+            .into());
+        }
+
         // Build the header the same way `GenlMessage` emits it: the command
         // always comes from the payload, the version is kept from the header.
         let header = GenlHeader {
@@ -231,11 +251,15 @@ mod tests {
         }
     }
 
+    const TEST_FAMILY_ID: u16 = 42;
+
     fn test_message() -> GenlMessage<TestPayload> {
-        GenlMessage::from_payload(TestPayload {
+        let mut message = GenlMessage::from_payload(TestPayload {
             cmd: 9,
             value: 0x1234,
-        })
+        });
+        message.set_resolved_family_id(TEST_FAMILY_ID);
+        message
     }
 
     #[test]
@@ -244,17 +268,32 @@ mod tests {
         // The stale command must be replaced by the payload's, while the
         // version is kept as-is.
         message.header = GenlHeader { cmd: 0, version: 1 };
-        message.set_resolved_family_id(42);
         let mut expected = Vec::new();
         message.emit(&mut expected).unwrap();
 
         let raw = RawGenlMessage::from_genlmsg(message).unwrap();
         assert_eq!(raw.header, GenlHeader { cmd: 9, version: 1 });
-        assert_eq!(raw.family_id, 42);
+        assert_eq!(raw.family_id, TEST_FAMILY_ID);
 
         let mut buf = Vec::new();
         raw.emit(&mut buf).unwrap();
         assert_eq!(buf, expected);
+    }
+
+    #[test]
+    fn from_genlmsg_rejects_unresolved_family_id() {
+        let message = GenlMessage::from_payload(test_message().payload);
+
+        let err = RawGenlMessage::from_genlmsg(message).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                GenetlinkError::EncodeError(e)
+                    if e.kind() == EncodeErrorKind::InvalidValue
+            ),
+            "{:?}",
+            err
+        );
     }
 
     #[test]
