@@ -1,4 +1,14 @@
 # Changelog
+## [1.0.0-rc4] - 2026-12-18
+### Breaking changes
+ - API break: Unify and clarify multicast group API. (c591c49)
+
+### New features
+ - N/A
+
+### Bug fixes
+ - N/A
+
 ## [1.0.0-rc3] - 2026-12-18
 ### Breaking changes
  - API break: Reject unresolved family ID in
